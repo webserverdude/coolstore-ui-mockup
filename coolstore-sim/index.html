@@ -80,6 +80,17 @@ input:focus,select:focus{outline:2px solid var(--accent);outline-offset:-1px}
 .sched td input{width:90px}
 .note{font-size:12.5px;color:var(--muted);margin-top:8px}
 .menu-toggle{display:none}
+#login{display:none;justify-content:center;padding:48px 16px}
+body.out #login{display:flex}
+body.out .layout,body.out .hdr-right .auth,body.out .menu-toggle{display:none!important}
+.login-card{width:100%;max-width:420px}
+.login-card label{display:block;font-size:12.5px;color:var(--muted);margin:10px 0 4px}
+.login-card .err{color:var(--crit);font-size:12.5px;min-height:18px;margin-top:8px}
+.demo-acc{margin-top:14px;padding:10px;border:1px dashed var(--line);border-radius:6px;font-size:12.5px}
+.demo-acc table td{padding:4px 6px;font-family:ui-monospace,Menlo,monospace;white-space:normal;vertical-align:top}
+.ro-note{background:var(--accent2);border:1px solid var(--line);border-radius:6px;padding:7px 10px;font-size:12.5px;margin-bottom:12px}
+.manual h2{margin-top:18px}.manual h2:first-child{margin-top:0}.manual p,.manual li{max-width:75ch}
+.manual code{font-family:ui-monospace,Menlo,monospace;font-size:12.5px;background:var(--panel2);padding:1px 4px;border-radius:4px}
 @media (max-width:760px){
   nav{position:fixed;top:0;bottom:0;left:0;z-index:20;transform:translateX(-100%);transition:transform .2s}
   nav.open{transform:none}
@@ -105,11 +116,27 @@ input:focus,select:focus{outline:2px solid var(--accent);outline-offset:-1px}
       <select id="speed" style="width:auto;padding:1px 4px;border:none;background:transparent">
         <option value="1">1×</option><option value="10" selected>10×</option><option value="60">60×</option><option value="300">300×</option>
       </select></span>
-    <span class="pill alarm" id="alarmPill">0 alarms</span>
-    <span class="pill">👤 Demo operator</span>
+    <span class="pill alarm auth" id="alarmPill">0 alarms</span>
+    <span class="pill auth" id="userPill">👤</span>
+    <button class="btn auth" id="logoutBtn">Log out</button>
     <button class="btn" id="themeBtn" title="Toggle theme">◐</button>
   </div>
 </header>
+<div id="login">
+  <form class="card login-card" id="loginForm" autocomplete="off">
+    <h2>Sign in to the simulator</h2>
+    <p class="muted" style="margin:0;font-size:12.5px">CoolStore System Manager is a fictional product. This login is a client-side demo with fixed accounts and offers no real protection.</p>
+    <label for="lgUser">User name</label><input id="lgUser" autocomplete="off" spellcheck="false">
+    <label for="lgPass">Password</label><input id="lgPass" type="password" autocomplete="off">
+    <div class="err" id="lgErr"></div>
+    <button class="btn primary" type="submit" style="width:100%">Sign in</button>
+    <div class="demo-acc"><b>Demo accounts</b> (click to fill in)
+      <table><tbody>
+        <tr class="click" data-demo="admin"><td>admin</td><td>coolstore-admin</td><td class="muted" style="font-family:inherit">Administrator: can change everything</td></tr>
+        <tr class="click" data-demo="viewer"><td>viewer</td><td>coolstore-view</td><td class="muted" style="font-family:inherit">View-only: can look, not change</td></tr>
+      </tbody></table></div>
+  </form>
+</div>
 <div class="layout">
   <nav id="nav"></nav>
   <main id="main"></main>
@@ -164,7 +191,8 @@ const S={
   ],
   emails:["maintenance@example.com","store-manager@example.com"],
   users:[
-    {name:"demo-operator",level:"Supervisor",lang:"English",expires:"2027-06-30",last:"today"},
+    {name:"admin",level:"Administrator",lang:"English",expires:"2027-06-30",last:"today"},
+    {name:"viewer",level:"View only",lang:"English",expires:"2027-06-30",last:"yesterday"},
     {name:"service-tech",level:"Service",lang:"English",expires:"2027-01-31",last:"3 days ago"},
     {name:"night-staff",level:"Read & acknowledge",lang:"French",expires:"2027-03-31",last:"yesterday"},
   ],
@@ -174,7 +202,11 @@ const S={
 };
 const MAXH=24*12; // history points (5 min sample)
 let lastSample=0;
-function log(msg){S.audit.unshift({t:S.t,user:"demo-operator",msg});if(S.audit.length>200)S.audit.pop()}
+/* ---------------- Simulated sign-in (client-side demo only, not security) ---------------- */
+const ACCOUNTS={admin:{pass:"coolstore-admin",role:"admin",label:"Administrator"},viewer:{pass:"coolstore-view",role:"viewer",label:"View only"}};
+let session=null; // {user, role, label}
+const canEdit=()=>session&&session.role==="admin";
+function log(msg){S.audit.unshift({t:S.t,user:session?session.user:"system",msg});if(S.audit.length>200)S.audit.pop()}
 function hhmm(ms){const d=new Date(ms);return String(d.getUTCHours()).padStart(2,"0")+":"+String(d.getUTCMinutes()).padStart(2,"0")}
 function dt(ms){const d=new Date(ms);return d.toISOString().slice(0,10)+" "+hhmm(ms)}
 function minOfDay(ms){const d=new Date(ms);return d.getUTCHours()*60+d.getUTCMinutes()}
@@ -259,6 +291,7 @@ const NAV=[
   ["sec","Monitor"],["dashboard","▦","Dashboard"],["equipment","❄","Equipment"],["alarms","⚠","Alarms"],["history","📈","History"],
   ["sec","Control"],["schedules","🗓","Schedules"],["master","⚙","Master control"],
   ["sec","Configuration"],["alarmcfg","🔔","Alarm routing"],["users","👥","Users"],["network","🌐","Network"],["system","🛠","System"],["utilities","⬆","Utilities"],["audit","📜","Audit trail"],
+  ["sec","Help"],["help","❓","User manual"],
 ];
 let route={page:"dashboard",cid:null,tab:"thermo"};
 function go(page,extra={}){route={page,cid:null,tab:"thermo",...extra};$("#nav").classList.remove("open");render(true)}
@@ -377,14 +410,14 @@ alarmcfg(){
 },
 users(){
   return `<h1>Users</h1><div class="card"><div class="toolbar"><button class="btn primary" data-act="adduser">Add user</button></div><div class="tbl-wrap"><table><thead><tr><th>User</th><th>Authorization level</th><th>Language</th><th>Account expires</th><th>Last login</th><th></th></tr></thead><tbody>
-  ${S.users.map((u,i)=>`<tr><td>${esc(u.name)}</td><td><select data-us="${i}:level" style="width:170px">${["Read & acknowledge","Operator","Supervisor","Service","Administrator"].map(o=>`<option ${o===u.level?"selected":""}>${o}</option>`).join("")}</select></td><td>${u.lang}</td><td><input type="date" data-us="${i}:expires" value="${u.expires}" style="width:150px"></td><td class="muted">${u.last}</td><td><button class="btn danger" data-deluser="${i}">Delete</button></td></tr>`).join("")}
+  ${S.users.map((u,i)=>`<tr><td>${esc(u.name)}</td><td><select data-us="${i}:level" style="width:170px">${["View only","Read & acknowledge","Operator","Supervisor","Service","Administrator"].map(o=>`<option ${o===u.level?"selected":""}>${o}</option>`).join("")}</select></td><td>${u.lang}</td><td><input type="date" data-us="${i}:expires" value="${u.expires}" style="width:150px"></td><td class="muted">${u.last}</td><td><button class="btn danger" data-deluser="${i}">Delete</button></td></tr>`).join("")}
   </tbody></table></div></div>
   <div class="card" style="margin-top:14px"><h2>Password policy</h2>
   <div class="row"><span class="code">—</span><span>Minimum length</span><input type="number" value="12"></div>
   <div class="row"><span class="code">—</span><span>Require upper, lower, digit, symbol</span><select><option>Yes</option><option>No</option></select></div>
   <div class="row"><span class="code">—</span><span>Password expiry (days)</span><input type="number" value="180"></div>
   <div class="row"><span class="code">—</span><span>Lock account after failed attempts</span><input type="number" value="5"></div>
-  <p class="note">This simulation has no login and stores no passwords. A real controller should never ship with a shared or predictable default password.</p></div>`;
+  <p class="note">The two demo accounts in this simulation have fixed passwords that are printed on the sign-in page, and the check runs in your browser. That is fine for a demo and unacceptable for a real controller, which should never ship with a shared or predictable default password.</p></div>`;
 },
 network(){
   const n=S.net;const f=(k,l,t="text")=>`<div class="row"><span class="code">—</span><span>${l}</span><input type="${t}" data-net="${k}" value="${esc(n[k])}" ${n.dhcp&&["ip","mask","gw","dns"].includes(k)?"disabled":""}></div>`;
@@ -418,6 +451,33 @@ utilities(){
   <p class="note">Keeping controller software current closes known flaws. End-of-life units with no updates should be replaced.</p></div>
   <div class="card"><h2>Database</h2><div class="toolbar"><button class="btn" data-act="export">Export configuration</button><button class="btn">Import configuration…</button></div>
   <h2 style="margin-top:12px">Simulation</h2><div class="toolbar"><button class="btn" data-act="doorOpen">Simulate door left open (Dairy 1)</button><button class="btn" data-act="rackFail">Simulate Rack A failure</button><button class="btn" data-act="reset">Restore normal</button></div></div></div>`;
+},
+help(){
+  return `<h1>User manual</h1><div class="card manual">
+  <h2>What this is</h2>
+  <p>CoolStore System Manager is a fictional supermarket refrigeration controller. Everything you see is simulated in this browser tab: the cases, racks, temperatures and alarms. Nothing connects to real equipment, and reloading the page starts a fresh simulation.</p>
+  <h2>Signing in and roles</h2>
+  <ul><li><b>admin</b> (<code>coolstore-admin</code>): Administrator. Can change setpoints, schedules, alarm routing, users and network settings, acknowledge alarms and run the failure scenarios.</li>
+  <li><b>viewer</b> (<code>coolstore-view</code>): View only. Can open every screen, read live values, view trends and export CSV files. All controls that change something are disabled.</li></ul>
+  <p>Use <b>Log out</b> in the header to switch users. You are also logged out after the <i>Auto log-off</i> time (System screen) with no mouse or keyboard activity. Each change is recorded in the Audit trail under the user who made it.</p>
+  <h2>Header</h2>
+  <p>The clock shows simulated controller time. <b>Sim speed</b> sets how many simulated seconds pass per real second (1× to 300×). The red pill counts active and unacknowledged alarms; click it to open the alarm list. ◐ switches light and dark theme.</p>
+  <h2>Monitor</h2>
+  <ul><li><b>Dashboard</b>: key figures, all cases, the latest alarms and rack status. Click a case to open it.</li>
+  <li><b>Equipment</b> and case screens: live product and air temperature, valve and fan state, the main switch and manual defrost. Tabs hold parameters grouped as Thermostat, Defrost, Alarms, Fans & heaters and General, plus a 24-hour trend.</li>
+  <li><b>Alarms</b>: active and cleared alarms. Acknowledge one or all (admin only), send a test alarm, or export cleared alarms as CSV.</li>
+  <li><b>History</b>: temperature trend for any case, with setpoint, alarm limits and defrost periods. Export as CSV.</li></ul>
+  <h2>Control</h2>
+  <ul><li><b>Schedules</b>: store opening hours (night setback and night blinds follow these), central defrost start times per rack group, and case lighting offsets.</li>
+  <li><b>Master control</b>: switch racks on or off and set the suction target.</li></ul>
+  <h2>Configuration</h2>
+  <ul><li><b>Alarm routing</b>: what each alarm level triggers (relay, e-mail, remote service) and when. The panel on the right warns if no Critical alarm reaches anyone at night.</li>
+  <li><b>Users</b>: the simulated user list and password policy. Editing this list does not create new sign-in accounts.</li>
+  <li><b>Network</b>, <b>System</b>, <b>Utilities</b>: IP and web-server settings, general preferences, software version, configuration export, and the simulation scenarios.</li>
+  <li><b>Audit trail</b>: every change and acknowledgment with time and user.</li></ul>
+  <h2>Try a scenario</h2>
+  <ol><li>Sign in as admin and set Sim speed to 60×.</li><li>Open Utilities and click <i>Simulate door left open (Dairy 1)</i>.</li><li>Watch Dairy 1 warm up on the Dashboard until a high-temperature alarm fires.</li><li>Acknowledge it on Alarms, then click <i>Restore normal</i>.</li><li>Log out, sign in as viewer and check that you can see the alarm history but not change anything.</li></ol>
+  <p class="note">The full manual is in <code>docs/MANUAL.md</code> in the repository.</p></div>`;
 },
 audit(){
   return `<h1>Audit trail</h1><div class="card"><div class="tbl-wrap"><table><thead><tr><th>Time</th><th>User</th><th>Event</th></tr></thead><tbody>
@@ -496,9 +556,32 @@ function render(force){
   $("#clock").textContent="🕒 "+dt(S.t);
   // don't clobber a form the user is editing
   const ae=document.activeElement;if(!force&&ae&&$("#main").contains(ae)&&/INPUT|SELECT/.test(ae.tagName))return;
-  const html=pages[route.page]();if(html!==lastHTML||force){$("#main").innerHTML=html;lastHTML=html}
+  if(!session)return;
+  let html=pages[route.page]();
+  if(!canEdit()&&route.page!=="help")html=`<div class="ro-note">👁 Signed in as <b>${esc(session.user)}</b> (view only). Settings are shown but cannot be changed.</div>`+html;
+  if(html!==lastHTML||force){$("#main").innerHTML=html;lastHTML=html;if(!canEdit())lockMain()}
 }
+// view-only: disable every control in the page that changes something; navigation, tabs, trend selection and exports stay usable
+const RO_OK=new Set(["csv","histcsv"]);
+function lockMain(){
+  $("#main").querySelectorAll("input,select,button").forEach(el=>{
+    if(el.id==="histSel"||el.dataset.tab!==undefined||el.dataset.go!==undefined||RO_OK.has(el.dataset.act))return;
+    el.disabled=true;el.title="View-only account";
+  });
+}
+function signIn(u){session={user:u,role:ACCOUNTS[u].role,label:ACCOUNTS[u].label};try{sessionStorage.setItem("cs-user",u)}catch(_){}
+  document.body.classList.remove("out");$("#userPill").textContent=`👤 ${u} · ${session.label}`;log(`User ${u} logged in`);lastActive=Date.now();go("dashboard")}
+function signOut(why){if(!session)return;log(`User ${session.user} logged out${why?" ("+why+")":""}`);session=null;try{sessionStorage.removeItem("cs-user")}catch(_){}
+  document.body.classList.add("out");$("#main").innerHTML="";lastHTML="";$("#lgPass").value="";$("#lgErr").textContent=why?"You were logged out after inactivity.":"";$("#lgUser").focus()}
+let lastActive=Date.now();
+["mousedown","keydown","touchstart"].forEach(ev=>document.addEventListener(ev,()=>{lastActive=Date.now()},true));
+$("#loginForm").addEventListener("submit",e=>{e.preventDefault();const u=$("#lgUser").value.trim().toLowerCase(),pw=$("#lgPass").value;
+  if(ACCOUNTS[u]&&ACCOUNTS[u].pass===pw)signIn(u);else{$("#lgErr").textContent="Unknown user name or wrong password.";$("#lgPass").value=""}});
+$("#logoutBtn").onclick=()=>signOut();
 document.addEventListener("click",e=>{
+  const dm=e.target.closest("[data-demo]");if(dm){const u=dm.dataset.demo;$("#lgUser").value=u;$("#lgPass").value=ACCOUNTS[u].pass;$("#lgPass").focus();return}
+  if(!session)return;
+  if(!canEdit()&&e.target.closest("#main [data-ack],#main [data-addds],#main [data-delem],#main [data-deluser]")){toast("View-only account");return}
   const g=e.target.closest("[data-go]");if(g){go(g.dataset.go);return}
   const cr=e.target.closest("[data-case]");if(cr){go("case",{cid:+cr.dataset.case});return}
   const tb=e.target.closest("[data-tab]");if(tb){route.tab=tb.dataset.tab;render(true);return}
@@ -508,6 +591,7 @@ document.addEventListener("click",e=>{
   const du=e.target.closest("[data-deluser]");if(du){const u=S.users.splice(+du.dataset.deluser,1)[0];log(`User ${u.name} deleted`);render(true);return}
   if(e.target===$("#alarmPill")){go("alarms");return}
   const act=e.target.closest("[data-act]");if(!act)return;
+  if(!canEdit()&&!RO_OK.has(act.dataset.act)){toast("View-only account");return}
   const c=route.cid&&S.cases.find(x=>x.id===route.cid);
   switch(act.dataset.act){
     case"toggle":c.on=!c.on;log(`${c.name}: main switch ${c.on?"ON":"OFF"}`);break;
@@ -526,10 +610,12 @@ document.addEventListener("click",e=>{
   }
   render(true);
 });
-function ackOne(a){if(a.ack)return;a.ack=true;a.ackBy="demo-operator";log(`Alarm acknowledged: ${a.src} · ${a.text}`);if(!a.active){S.alarms.splice(S.alarms.indexOf(a),1);S.cleared.unshift(a)}}
+function ackOne(a){if(a.ack)return;a.ack=true;a.ackBy=session?session.user:"system";log(`Alarm acknowledged: ${a.src} · ${a.text}`);if(!a.active){S.alarms.splice(S.alarms.indexOf(a),1);S.cleared.unshift(a)}}
 document.addEventListener("change",e=>{
   const t=e.target,d=t.dataset;
   const num=v=>v===""||isNaN(+v)?v:+v;
+  if(!session)return;
+  if(!canEdit()&&$("#main").contains(t)&&t.id!=="histSel"){toast("View-only account");render(true);return}
   if(d.p){const c=S.cases.find(x=>x.id===route.cid);let v=num(t.value);
     if(t.type==="number"){const mn=+t.min,mx=+t.max;if(v<mn||v>mx){toast(`Value must be between ${mn} and ${mx}`);t.value=c.p[d.p];return}}
     if(d.p==="r00"&&(v>c.p.r02||v<c.p.r03)){toast(`Setpoint must be within r03 (${c.p.r03}) … r02 (${c.p.r02})`);t.value=c.p.r00;return}
@@ -552,8 +638,12 @@ $("#menuBtn").onclick=()=>$("#nav").classList.toggle("open");
 $("#themeBtn").onclick=()=>{const r=document.documentElement;const dark=r.dataset.theme?r.dataset.theme==="dark":matchMedia("(prefers-color-scheme: dark)").matches;r.dataset.theme=dark?"light":"dark";try{localStorage.setItem("cs-theme",r.dataset.theme)}catch(_){}};
 try{const th=localStorage.getItem("cs-theme");if(th)document.documentElement.dataset.theme=th}catch(_){}
 // main loop: one real second = S.speed simulated seconds
-setInterval(()=>{const m=S.speed/60;let rem=m;while(rem>0){const d=Math.min(1,rem);step(d);rem-=d}render(false)},1000);
-render(true);
+setInterval(()=>{const m=S.speed/60;let rem=m;while(rem>0){const d=Math.min(1,rem);step(d);rem-=d}
+  if(session&&S.sys.autolog>0&&Date.now()-lastActive>S.sys.autolog*60000)signOut("auto log-off");
+  render(false)},1000);
+document.body.classList.add("out");
+try{const u=sessionStorage.getItem("cs-user");if(u&&ACCOUNTS[u])signIn(u)}catch(_){}
+if(!session){render(true);$("#lgUser").focus()}
 </script>
 </body>
 </html>

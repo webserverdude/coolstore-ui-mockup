@@ -9,6 +9,7 @@ The product shown, **CoolStore System Manager**, is fictional. All plant data is
 | Path | Description |
 | --- | --- |
 | `coolstore-sim/index.html` | Single-file simulator: HTML, CSS and vanilla JavaScript, no build step, no dependencies, no backend. |
+| `docs/MANUAL.md` | User manual: sign-in and roles, every screen, and scenarios to try. Also built into the app under Help. |
 | `docs/PROJECT_CONTEXT.md` | Background, design decisions and constraints, and the public sources the feature set was researched from. |
 
 ## How to open it
@@ -31,11 +32,22 @@ python3 -m http.server --directory coolstore-sim 8000
 # then visit http://localhost:8000
 ```
 
+## Demo accounts
+
+The simulator opens on a sign-in page with two demo accounts:
+
+| User name | Password | Role |
+| --- | --- | --- |
+| `admin` | `coolstore-admin` | Administrator: can change everything |
+| `viewer` | `coolstore-view` | View only: can see every screen and export CSV, but not change anything |
+
+Both accounts are listed on the sign-in page and can be filled in with one click. The check runs in the browser and the passwords are in the page source, so this demonstrates roles only and offers no real protection. See the [manual](docs/MANUAL.md) for details.
+
 ## Disclaimer
 
 This is a **simulation for demonstration, training and UI research only**.
 
 - It is not connected to any equipment and cannot control a real refrigeration system.
 - All names, values and alarms are generated sample data.
-- It has no login and stores no credentials.
+- Its sign-in uses two fixed demo accounts checked in the browser. It is not a security feature, and it stores no real credentials.
 - It is not affiliated with, endorsed by, or derived from the software of any refrigeration controls vendor. Any resemblance to a commercial product's layout reflects common conventions of this type of system.
