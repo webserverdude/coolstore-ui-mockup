@@ -9,7 +9,7 @@ The product shown, **CoolStore System Manager**, is fictional. All plant data is
 | Path | Description |
 | --- | --- |
 | `coolstore-sim/index.html` | Single-file simulator: HTML, CSS and vanilla JavaScript, no build step, no dependencies, no backend. |
-| `docs/MANUAL.md` | User manual: sign-in and roles, every screen, and scenarios to try. Also built into the app under Help. |
+| `docs/MANUAL.md` | User manual: sign-in and roles, every screen, the incident replay, and scenarios to try. Also built into the app under Help. |
 | `docs/PROJECT_CONTEXT.md` | Background, design decisions and constraints, and the public sources the feature set was researched from. |
 
 ## How to open it
@@ -31,6 +31,10 @@ If you prefer serving it over HTTP, any static file server works, for example:
 python3 -m http.server --directory coolstore-sim 8000
 # then visit http://localhost:8000
 ```
+
+## Incident replay
+
+Under **Training → Incident replay** the simulator replays the 2026 attack pattern on its fictional plant. An intruder signs in as admin from outside, forces the cases into defrost or raises their setpoints, and optionally silences the alarms. The page shows temperatures climbing, which cases spoil, the estimated stock loss, the intruder's trail in the audit log, and which defences would have stopped it. It is a training aid only: it contains no exploit code and touches nothing outside the browser tab.
 
 ## Demo accounts
 

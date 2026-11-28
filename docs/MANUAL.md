@@ -86,7 +86,45 @@ Switch each rack on or off, set its suction target and the number of installed c
 - **Utilities**: software version, configuration export (JSON), and the simulation scenarios.
 - **Audit trail**: every event with time and user.
 
-## 7. Scenarios to try
+## 7. Incident replay (Training)
+
+**Training → Incident replay** replays, on the simulated plant, the pattern reported in the 2026 European cold chain incidents: an outside party reaches a controller's web interface over the internet, signs in as admin, and changes settings so the cases warm up overnight. It is a training and awareness tool. It contains no exploit and changes nothing outside this browser tab.
+
+### Running it
+1. Sign in as **admin** (viewers can watch a running replay but not start one).
+2. Choose **what the intruder changes**:
+   - *Forces all cases into defrost*: hot-gas defrost, stop on time only, 180 min maximum, restarted whenever a defrost ends.
+   - *Raises all setpoints to 20 °C*: setpoint limit and setpoint raised so cooling stops.
+3. Choose **alarms**:
+   - *Intruder silences alarms*: alarm routing (relay, e-mail, remote) is switched off and high-temperature limits are raised to 50 °C, as reported for the October attack. Nobody is told.
+   - *Alarms left on*: alarms fire and are routed as configured. On-call staff arrive 45 simulated minutes after the first notification and restore the settings.
+4. Click **Start replay**. The sim speed jumps to 300× (6 simulated hours in about 72 seconds) and the web server is marked internet-facing.
+5. Watch the page. Click **End replay and restore** when you are done. All case parameters, alarm routing, internet access and your previous speed are restored. **New replay** clears the report.
+
+### What the page shows
+- **Banner**: elapsed time (T+h:mm) and whether the intruder's settings are still active or staff have restored them.
+- **Key figures**: cases spoiled and at risk, estimated stock loss, highest product temperature, and how many alarm notifications reached staff.
+- **Cases**: current and peak temperature, time above the food-safety limit, status (Safe, At risk, Spoiled at T+…) and stock value.
+- **Defender's view: audit trail**: the intruder's actions, marked with the external address `203.0.113.45` (a documentation-only address), plus staff and system events. Automatic defrost start and end events are summarized here and listed in full under *Audit trail*. Note that the intruder appears as `admin`, exactly like a legitimate user.
+- **What would have stopped it**: a checklist of defences, marked against what happened in this run: no internet exposure (LAN or VPN only), no default or shared admin passwords, multi-factor sign-in, alerts on unknown login addresses, alarms that reach a person at night, protected alarm settings, and patched software with end-of-life units replaced.
+
+### Food-safety and loss rules (simplified)
+| Product | Spoiled when |
+| --- | --- |
+| Chilled | 120 min in total above 8 °C |
+| Frozen | 60 min in total above −12 °C |
+
+Stock values per case are sample data (€81,700 in total). These are training rules, not legal food-safety limits.
+
+### Typical results (6 simulated hours, forced defrost)
+| Alarms | Cases spoiled | Estimated loss |
+| --- | --- | --- |
+| Silenced by intruder | 11 of 11 | €81,700 |
+| Left on, staff respond | 4 of 11 (the freezers) | about €40,500 |
+
+Results vary slightly between runs because the plant model includes random noise.
+
+## 8. Scenarios to try
 
 1. Sign in as **admin** and set *Sim speed* to 60×.
 2. Open **Utilities** and click **Simulate door left open (Dairy 1)**.
@@ -95,9 +133,10 @@ Switch each rack on or off, set its suction target and the number of installed c
 5. Try **Simulate Rack A failure** and see all medium-temperature cases warm up.
 6. **Log out**, sign in as **viewer**, and check that you can see everything, including the alarm history and audit trail, but cannot change anything.
 
-## 8. Limitations
+## 9. Limitations
 
 - All data is generated in the browser and lost on reload.
 - Only the cases and racks are modeled, in simplified form. HVAC, lighting control and third-party devices are not simulated.
 - No e-mail, relay or network action actually happens.
 - The sign-in is a demo of roles, not a security control.
+- The incident replay models the effect of an attack on this fictional plant only. It does not show how to access any real device.

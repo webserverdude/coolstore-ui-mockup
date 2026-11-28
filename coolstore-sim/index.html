@@ -88,6 +88,9 @@ body.out .layout,body.out .hdr-right .auth,body.out .menu-toggle{display:none!im
 .login-card .err{color:var(--crit);font-size:12.5px;min-height:18px;margin-top:8px}
 .demo-acc{margin-top:14px;padding:10px;border:1px dashed var(--line);border-radius:6px;font-size:12.5px}
 .demo-acc table td{padding:4px 6px;font-family:ui-monospace,Menlo,monospace;white-space:normal;vertical-align:top}
+.inc-live{background:var(--crit);color:#fff;border-radius:6px;padding:8px 12px;font-weight:600;margin-bottom:12px;display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+.inc-done{background:var(--panel2);color:var(--ink);border:1px solid var(--line)}
+.chk{list-style:none;padding:0;margin:0}.chk li{padding:6px 0;border-bottom:1px dashed var(--line);display:flex;gap:8px}.chk li b{flex:none;width:18px}
 .ro-note{background:var(--accent2);border:1px solid var(--line);border-radius:6px;padding:7px 10px;font-size:12.5px;margin-bottom:12px}
 .manual h2{margin-top:18px}.manual h2:first-child{margin-top:0}.manual p,.manual li{max-width:75ch}
 .manual code{font-family:ui-monospace,Menlo,monospace;font-size:12.5px;background:var(--panel2);padding:1px 4px;border-radius:4px}
@@ -157,8 +160,10 @@ const mkCase=(id,name,type,sp,rack)=>({
     A13:sp+(type==="Freezer"?6:5), A14:sp-(type==="Freezer"?6:4), A03:30, A12:90, Aprio:type==="Freezer"?"Critical":"Severe",
     F01:"Continuous", F04:50, o85:1, o41:100, o42:60, o30:2, o03:0, nb:type==="Freezer"?"None":"Night blinds"
   },
-  lastDef:0, hist:[]
+  lastDef:0, hist:[], stock:0
 });
+const STOCK={1:6500,2:6500,3:4200,4:3800,5:5200,6:3000,7:9000,8:9000,9:7500,10:12000,11:15000}; // sample stock value per case (EUR)
+const INC={active:false,done:false,method:"defrost",alarms:"silenced",attack:false,start:0,end:0,snap:null,respondAt:0,respondedAt:0,firstNotif:0,cases:{},auditFrom:0,speedBefore:10};
 const S={
   t: Date.UTC(2026,10,28,6,0,0), // simulated clock (ms)
   speed:10,
@@ -179,7 +184,7 @@ const S={
     {id:"A",name:"Rack A (MT)",to:-8,pc:-8,comp:3,ncomp:4,cond:35,on:true},
     {id:"B",name:"Rack B (LT)",to:-32,pc:-32,comp:2,ncomp:3,cond:35,on:true},
   ],
-  alarms:[], cleared:[], audit:[],
+  alarms:[], cleared:[], audit:[], notifs:[],
   storeHours:[["Mon","07:00","22:00"],["Tue","07:00","22:00"],["Wed","07:00","22:00"],["Thu","07:00","22:00"],["Fri","07:00","22:00"],["Sat","08:00","20:00"],["Sun","00:00","00:00"]],
   defrostSched:{groupA:["02:00","10:00","18:00"],groupB:["03:00","15:00"]},
   lightOffset:{before:30,after:15},
@@ -206,7 +211,7 @@ let lastSample=0;
 const ACCOUNTS={admin:{pass:"coolstore-admin",role:"admin",label:"Administrator"},viewer:{pass:"coolstore-view",role:"viewer",label:"View only"}};
 let session=null; // {user, role, label}
 const canEdit=()=>session&&session.role==="admin";
-function log(msg){S.audit.unshift({t:S.t,user:session?session.user:"system",msg});if(S.audit.length>200)S.audit.pop()}
+function log(msg,user){S.audit.unshift({t:S.t,user:user||(session?session.user:"system"),msg});if(S.audit.length>200)S.audit.pop()}
 function hhmm(ms){const d=new Date(ms);return String(d.getUTCHours()).padStart(2,"0")+":"+String(d.getUTCMinutes()).padStart(2,"0")}
 function dt(ms){const d=new Date(ms);return d.toISOString().slice(0,10)+" "+hhmm(ms)}
 function minOfDay(ms){const d=new Date(ms);return d.getUTCHours()*60+d.getUTCMinutes()}
@@ -214,12 +219,19 @@ function toMin(s){const[a,b]=s.split(":").map(Number);return a*60+b}
 function isNight(){const dow=(new Date(S.t).getUTCDay()+6)%7;const [,o,c]=S.storeHours[dow];const m=minOfDay(S.t);if(o==="00:00"&&c==="00:00")return true;return m<toMin(o)||m>=toMin(c)}
 function effSp(c){return c.p.r00+(isNight()&&c.p.r12?c.p.r13:0)}
 
-function startDefrost(c,why){if(c.defrost||!c.on)return;c.defrost=true;c.defStart=S.t;c.out=false;c.fan=c.p.F01==="Continuous"&&c.p.d01!==2;log(`${c.name}: defrost started (${why})`)}
-function stopDefrost(c,why){if(!c.defrost)return;c.defrost=false;c.drip=S.t+c.p.d06*60000;c.lastDef=S.t;log(`${c.name}: defrost ended (${why})`)}
+function startDefrost(c,why){if(c.defrost||!c.on)return;c.defrost=true;c.defStart=S.t;c.out=false;c.fan=c.p.F01==="Continuous"&&c.p.d01!==2;log(`${c.name}: defrost started (${why})`,why==="manual"?undefined:"controller")}
+function stopDefrost(c,why){if(!c.defrost)return;c.defrost=false;c.drip=S.t+c.p.d06*60000;c.lastDef=S.t;log(`${c.name}: defrost ended (${why})`,why==="manual"?undefined:"controller")}
 
 function raise(c,kind,text){
   if(S.alarms.find(a=>a.cid===c.id&&a.kind===kind))return;
-  S.alarms.unshift({id:Math.random().toString(36).slice(2,8),cid:c.id,kind,text,src:c.name,prio:c.p.Aprio,t:S.t,ack:false,active:true});
+  const a={id:Math.random().toString(36).slice(2,8),cid:c.id,kind,text,src:c.name,prio:c.p.Aprio,t:S.t,ack:false,active:true};
+  S.alarms.unshift(a);notify(a);
+}
+// would this alarm reach a person? (relay, e-mail or remote service active for its level at this time of day)
+function notify(a){
+  const r=S.routing.find(x=>x.level===a.prio);
+  const reaches=r&&(r.email||r.remote||r.relay!=="None")&&(r.sched==="Always"||(r.sched==="Night")===isNight());
+  if(reaches){a.notifyAt=S.t+r.delay*60000;S.notifs.push({t:a.notifyAt,src:a.src,text:a.text,prio:a.prio})}
 }
 function clearA(c,kind){
   const i=S.alarms.findIndex(a=>a.cid===c.id&&a.kind===kind&&a.active);
@@ -271,7 +283,10 @@ function step(dtMin){
     if(hi){c.alarmSince.hi??=S.t;if((S.t-c.alarmSince.hi)/60000>=c.p.A03)raise(c,"hi",`High temperature (${c.t.toFixed(1)} °C > ${c.p.A13} °C)`)}else{c.alarmSince.hi=null;clearA(c,"hi")}
     if(lo){c.alarmSince.lo??=S.t;if((S.t-c.alarmSince.lo)/60000>=c.p.A03)raise(c,"lo",`Low temperature (${c.t.toFixed(1)} °C < ${c.p.A14} °C)`)}else{c.alarmSince.lo=null;clearA(c,"lo")}
     if(c.defrost&&(S.t-c.defStart)/60000>=c.p.d04)raise(c,"def","Defrost stopped on max time");
+    // high temperature during defrost: product far above its limit even though a defrost is running
+    if(c.on&&c.defrost&&c.t>Math.max(c.p.A13+10,c.p.d02+5))raise(c,"defhi",`Product temperature high during defrost (${c.t.toFixed(1)} °C)`);else if(!c.defrost)clearA(c,"defhi");
   }
+  if(INC.active)incTick(dtMin);
   if(S.t-lastSample>=5*60000){
     lastSample=S.t;
     for(const c of S.cases){c.hist.push([S.t,+c.t.toFixed(2),c.defrost?1:0,+effSp(c).toFixed(1)]);if(c.hist.length>MAXH)c.hist.shift()}
@@ -281,7 +296,67 @@ function step(dtMin){
 (function warm(){S.t-=18*3.6e6;for(const c of S.cases){c.lastDef=S.t-Math.random()*6*3.6e6;c.t=c.p.r00+Math.random()*2}for(let i=0;i<18*60;i++)step(1);
   // seed one realistic event: door-left-open style warm-up in Deli
   S.cases[4].t+=6;S.alarms.length=0;S.cleared.push({id:"x1",src:"Freezer island 2",text:"High temperature (−15.8 °C > −16 °C)",prio:"Critical",t:S.t-5*3.6e6,cleared:S.t-4.6*3.6e6,ack:true,ackBy:"night-staff"});
-  S.audit.length=0;log("Session started (simulation)");})();
+  S.audit.length=0;S.notifs.length=0;log("Session started (simulation)");})();
+
+/* ---------------- Incident replay (training scenario, simulation only) ----------------
+   Replays the pattern reported in the 2026 European cold chain incidents inside this fictional plant:
+   an outside party signs in to an internet-facing controller as admin and changes settings so the cases warm up.
+   Nothing here talks to any device; it only changes the simulated plant in this page. */
+const ATTACKER_IP="203.0.113.45"; // documentation address range (TEST-NET-3), not a real host
+const RULE={chilledLimit:8,chilledMin:120,frozenLimit:-12,frozenMin:60};
+const frozen=c=>c.type==="Freezer";
+function incStart(){
+  const by=session.user;
+  INC.snap=JSON.parse(JSON.stringify({p:S.cases.map(c=>c.p),routing:S.routing,internet:S.net.internet}));
+  Object.assign(INC,{active:true,done:false,attack:true,start:S.t,end:0,respondAt:0,respondedAt:0,firstNotif:0,auditFrom:S.audit.length,notifFrom:S.notifs.length,speedBefore:S.speed});
+  INC.cases={};for(const c of S.cases)INC.cases[c.id]={peak:c.t,over:0,spoiledAt:0};
+  log(`TRAINING: incident replay started by ${by} (method: ${INC.method==="defrost"?"forced defrost":"raised setpoints"}, alarms ${INC.alarms==="silenced"?"silenced":"left on"})`);
+  S.net.internet=true;log("Network: web server reachable from the internet (replay precondition)","system");
+  const A=m=>S.audit.unshift({t:S.t,user:"admin",msg:`[remote ${ATTACKER_IP}] ${m}`});
+  A("User admin logged in from an external address");
+  if(INC.alarms==="silenced"){
+    S.routing.forEach(r=>{r.email=false;r.remote=false;r.relay="None"});A("Alarm routing: e-mail, remote service and relay outputs disabled for all levels");
+    S.cases.forEach(c=>{c.p.A13=50;c.p.Aprio="Log only"});A("All cases: high temperature alarm limit A13 → 50 °C, alarm level → Log only");
+  }
+  if(INC.method==="defrost"){
+    S.cases.forEach(c=>{c.p.d01=2;c.p.d10=0;c.p.d04=180;c.p.d03=0});A("All cases: defrost method → hot gas, stop on time only, max duration 180 min");
+    A("All cases: manual defrost started (re-issued whenever a defrost ends)");
+    S.cases.forEach(c=>startDefrost(c,"remote command"));
+  }else{
+    S.cases.forEach(c=>{c.p.r02=50;c.p.r00=20});A("All cases: max setpoint limit r02 → 50 °C, setpoint r00 → 20 °C");
+  }
+  A("User admin logged out");
+  S.speed=300;$("#speed").value="300";
+}
+function incTick(dtMin){
+  if(INC.attack&&INC.method==="defrost")for(const c of S.cases)if(c.on&&!c.defrost)startDefrost(c,"remote command (repeated)");
+  for(const c of S.cases){const r=INC.cases[c.id];if(!r)continue;r.peak=Math.max(r.peak,c.t);
+    const lim=frozen(c)?RULE.frozenLimit:RULE.chilledLimit,mx=frozen(c)?RULE.frozenMin:RULE.chilledMin;
+    if(c.t>lim)r.over+=dtMin;if(!r.spoiledAt&&r.over>=mx)r.spoiledAt=S.t}
+  const sent=S.notifs.slice(INC.notifFrom).filter(n=>n.t<=S.t);
+  if(sent.length&&!INC.firstNotif){INC.firstNotif=sent[0].t;if(INC.alarms==="on"&&INC.attack){INC.respondAt=S.t+45*60000;log("Alarm notification delivered to on-call staff","system")}}
+  if(INC.respondAt&&S.t>=INC.respondAt&&INC.attack){incRestore("night-staff");INC.respondedAt=S.t;INC.attack=false;
+    S.audit.unshift({t:S.t,user:"night-staff",msg:"Responded to alarm call on site: settings restored from backup, defrosts stopped, remote access disabled"})}
+}
+function incRestore(who){
+  const sn=INC.snap;if(!sn)return;
+  S.cases.forEach((c,i)=>{c.p=JSON.parse(JSON.stringify(sn.p[i]));if(c.defrost)stopDefrost(c,"restored")});
+  S.routing=JSON.parse(JSON.stringify(sn.routing));S.net.internet=false;
+}
+function incEnd(){
+  if(INC.attack){incRestore();INC.attack=false}
+  INC.active=false;INC.done=true;INC.end=S.t;S.speed=INC.speedBefore;$("#speed").value=String(INC.speedBefore);
+  log("TRAINING: incident replay ended, original settings restored, internet access off");
+}
+function incReport(){
+  let spoiled=0,loss=0,risk=0,peak=-99;
+  const rows=S.cases.map(c=>{const r=INC.cases[c.id];const lim=frozen(c)?RULE.frozenLimit:RULE.chilledLimit;
+    const st=r.spoiledAt?"Spoiled":r.over>0?"At risk":"Safe";if(r.spoiledAt){spoiled++;loss+=STOCK[c.id]}else if(r.over>0)risk++;peak=Math.max(peak,r.peak);
+    return `<tr><td>${esc(c.name)}</td><td class="muted">${frozen(c)?"Frozen":"Chilled"}</td><td><b>${fmt(c.t)}</b> °C</td><td>${fmt(r.peak)} °C</td><td>${Math.round(r.over)} min above ${lim} °C</td>
+    <td><span class="st"><span class="dot ${st==="Spoiled"?"crit":st==="At risk"?"warn":""}"></span>${st}${r.spoiledAt?" at T+"+dur(r.spoiledAt-INC.start):""}</span></td><td>€${STOCK[c.id].toLocaleString("en")}</td></tr>`}).join("");
+  return {rows,spoiled,loss,risk,peak};
+}
+const dur=ms=>{const m=Math.max(0,Math.round(ms/60000));return `${Math.floor(m/60)}:${String(m%60).padStart(2,"0")}`};
 
 /* ---------------- UI ---------------- */
 const $=s=>document.querySelector(s);
@@ -291,6 +366,7 @@ const NAV=[
   ["sec","Monitor"],["dashboard","▦","Dashboard"],["equipment","❄","Equipment"],["alarms","⚠","Alarms"],["history","📈","History"],
   ["sec","Control"],["schedules","🗓","Schedules"],["master","⚙","Master control"],
   ["sec","Configuration"],["alarmcfg","🔔","Alarm routing"],["users","👥","Users"],["network","🌐","Network"],["system","🛠","System"],["utilities","⬆","Utilities"],["audit","📜","Audit trail"],
+  ["sec","Training"],["incident","☣","Incident replay"],
   ["sec","Help"],["help","❓","User manual"],
 ];
 let route={page:"dashboard",cid:null,tab:"thermo"};
@@ -452,6 +528,53 @@ utilities(){
   <div class="card"><h2>Database</h2><div class="toolbar"><button class="btn" data-act="export">Export configuration</button><button class="btn">Import configuration…</button></div>
   <h2 style="margin-top:12px">Simulation</h2><div class="toolbar"><button class="btn" data-act="doorOpen">Simulate door left open (Dairy 1)</button><button class="btn" data-act="rackFail">Simulate Rack A failure</button><button class="btn" data-act="reset">Restore normal</button></div></div></div>`;
 },
+incident(){
+  const total=Object.values(STOCK).reduce((a,b)=>a+b,0);
+  const intro=`<div class="card"><h2>What this replays</h2><p style="margin:0" class="muted">In October and November 2026, refrigeration controllers in European supermarkets were reportedly accessed over the internet with an admin login and set to defrost overnight. Product temperatures climbed for hours, and where alarms were silenced nobody was told. This page replays that pattern on the <b>simulated</b> CoolStore plant so you can see the effect and what would have stopped it. Nothing leaves this browser tab.</p></div>`;
+  if(!INC.active&&!INC.done)return `<h1>Incident replay <span class="pill">Training · simulation</span></h1>${intro}
+   <div class="grid two" style="margin-top:14px"><div class="card"><h2>Set up the replay</h2>
+   <div class="row" style="grid-template-columns:1fr 220px"><span>What the intruder changes</span><select data-inc="method"><option value="defrost" ${INC.method==="defrost"?"selected":""}>Forces all cases into defrost</option><option value="setpoint" ${INC.method==="setpoint"?"selected":""}>Raises all setpoints to 20 °C</option></select></div>
+   <div class="row" style="grid-template-columns:1fr 220px"><span>Alarms</span><select data-inc="alarms"><option value="silenced" ${INC.alarms==="silenced"?"selected":""}>Intruder silences alarms (as in October)</option><option value="on" ${INC.alarms==="on"?"selected":""}>Alarms left on, staff respond 45 min after the call</option></select></div>
+   <div class="toolbar" style="margin-top:12px"><button class="btn primary" data-act="incstart">Start replay</button></div>
+   <p class="note">Starting sets the sim speed to 300× (6 simulated hours ≈ 72 seconds) and marks the web server as internet-facing. <b>End replay</b> restores every setting and your previous speed. Admin role required.</p></div>
+   <div class="card"><h2>How the report judges food safety</h2><ul class="muted" style="margin:0;padding-left:18px">
+   <li>Chilled product: spoiled after ${RULE.chilledMin} min in total above ${RULE.chilledLimit} °C.</li>
+   <li>Frozen product: spoiled after ${RULE.frozenMin} min in total above ${RULE.frozenLimit} °C.</li>
+   <li>Stock value per case is sample data, €${total.toLocaleString("en")} in total.</li></ul>
+   <p class="note">Simplified training rules, not legal food-safety limits.</p></div></div>`;
+  const R=incReport();const el=(INC.done?INC.end:S.t)-INC.start;
+  const notifs=S.notifs.slice(INC.notifFrom).filter(n=>n.t<=S.t);
+  const all=S.audit.slice(0,S.audit.length-INC.auditFrom).slice().reverse();
+  const tl=all.filter(a=>a.user!=="controller"),hidden=all.length-tl.length;
+  const yes='<b style="color:var(--ok)">✓</b>',no='<b style="color:var(--crit)">✗</b>';
+  const defend=[
+    [false,"Controller web server kept off the internet (LAN or VPN only). In this replay it was reachable, which is how the intruder got in."],
+    [false,"No default or shared admin password. The intruder signed in as <code>admin</code>, so the audit trail cannot tell them from staff except by the external address."],
+    [false,"Multi-factor sign-in for remote admin access. Not available on this simulated controller."],
+    [false,"Alert on logins from unknown external addresses. Not available on this simulated controller."],
+    [notifs.length>0,notifs.length?`Alarms reached a person: ${notifs.length} notification(s), first at T+${dur(INC.firstNotif-INC.start)}.`:"Alarms reached a person. None did: "+(INC.alarms==="silenced"?"routing and alarm limits were changed by the intruder.":"no alarm has fired yet.")],
+    [INC.alarms==="on","Alarm routing and alarm limits protected from change (separate role, or change alerts). "+(INC.alarms==="on"?"Left intact in this replay.":"The intruder disabled them first.")],
+    [false,"Controller software patched, end-of-life units replaced."],
+  ].map(([ok,t])=>`<li>${ok?yes:no}<span>${t}</span></li>`).join("");
+  return `<h1>Incident replay <span class="pill">Training · simulation</span></h1>
+  <div class="inc-live ${INC.done?"inc-done":""}">${INC.done?"Replay ended":"⚠ Replay running"} · T+${dur(el)} · ${INC.attack?"intruder's settings active":INC.respondedAt?"staff restored settings at T+"+dur(INC.respondedAt-INC.start):"settings restored"}
+   <span style="margin-left:auto;display:flex;gap:8px">${INC.done?'<button class="btn" data-act="increset">New replay</button>':'<button class="btn" data-act="incend">End replay and restore</button>'}</span></div>
+  <div class="grid kpis">
+   <div class="card kpi"><div class="v" style="color:${R.spoiled?"var(--crit)":"var(--ok)"}">${R.spoiled}/${S.cases.length}</div><div class="l">Cases spoiled (${R.risk} more at risk)</div></div>
+   <div class="card kpi"><div class="v" style="color:${R.loss?"var(--crit)":"var(--ok)"}">€${R.loss.toLocaleString("en")}</div><div class="l">Estimated stock loss of €${total.toLocaleString("en")}</div></div>
+   <div class="card kpi"><div class="v">${fmt(R.peak)} °C</div><div class="l">Highest product temperature</div></div>
+   <div class="card kpi"><div class="v" style="color:${notifs.length?"var(--ok)":"var(--crit)"}">${notifs.length}</div><div class="l">Alarm notifications that reached staff</div></div>
+  </div>
+  <div class="card" style="margin-top:14px"><h2>Cases</h2><div class="tbl-wrap"><table><thead><tr><th>Case</th><th>Product</th><th>Now</th><th>Peak</th><th>Time above limit</th><th>Status</th><th>Stock value</th></tr></thead><tbody>${R.rows}</tbody></table></div></div>
+  <div class="grid two" style="margin-top:14px">
+   <div class="card"><h2>Defender's view: audit trail</h2><div class="tbl-wrap"><table><thead><tr><th>T+</th><th>User</th><th>Event</th></tr></thead><tbody>
+   ${tl.map(a=>`<tr><td>${dur(a.t-INC.start)}</td><td>${esc(a.user)}</td><td style="white-space:normal">${esc(a.msg)}</td></tr>`).join("")}</tbody></table></div>
+   ${hidden?`<p class="note">${hidden} automatic controller events (defrost start and end) are hidden here and listed in the full Audit trail.</p>`:""}
+   <p class="note">Every change came through the normal web interface with valid admin rights. Only the external address marks the entries as suspicious.</p></div>
+   <div class="card"><h2>What would have stopped it</h2><ul class="chk">${defend}</ul>
+   <p class="note">Compare runs: try "Alarms left on" to see how a working alarm call limits the loss, then try "Raises all setpoints".</p></div>
+  </div>`;
+},
 help(){
   return `<h1>User manual</h1><div class="card manual">
   <h2>What this is</h2>
@@ -475,6 +598,8 @@ help(){
   <li><b>Users</b>: the simulated user list and password policy. Editing this list does not create new sign-in accounts.</li>
   <li><b>Network</b>, <b>System</b>, <b>Utilities</b>: IP and web-server settings, general preferences, software version, configuration export, and the simulation scenarios.</li>
   <li><b>Audit trail</b>: every change and acknowledgment with time and user.</li></ul>
+  <h2>Incident replay (Training)</h2>
+  <p>Replays the 2026 attack pattern on the simulated plant: an intruder signs in as admin from an external address, forces all cases into defrost or raises the setpoints, and optionally silences the alarms. The page then shows temperatures climbing, which cases spoil, the estimated stock loss, the intruder's entries in the audit trail and the defences that would have stopped it. <b>End replay</b> restores everything. Admin role required to start.</p>
   <h2>Try a scenario</h2>
   <ol><li>Sign in as admin and set Sim speed to 60×.</li><li>Open Utilities and click <i>Simulate door left open (Dairy 1)</i>.</li><li>Watch Dairy 1 warm up on the Dashboard until a high-temperature alarm fires.</li><li>Acknowledge it on Alarms, then click <i>Restore normal</i>.</li><li>Log out, sign in as viewer and check that you can see the alarm history but not change anything.</li></ol>
   <p class="note">The full manual is in <code>docs/MANUAL.md</code> in the repository.</p></div>`;
@@ -606,6 +731,9 @@ document.addEventListener("click",e=>{
     case"export":download("config-export.json",JSON.stringify({cases:S.cases.map(c=>({name:c.name,p:c.p})),storeHours:S.storeHours,defrost:S.defrostSched,routing:S.routing,net:S.net},null,2));break;
     case"doorOpen":S.cases[0].manual=true;S.cases[0].out=false;S.cases[0].p.A03=Math.min(S.cases[0].p.A03,10);log("SIM: Dairy 1 door left open / valve stuck");toast("Dairy 1 will warm up. Watch the alarm list.");break;
     case"rackFail":S.racks[0].on=false;log("SIM: Rack A failure");toast("Rack A stopped. MT cases will warm up.");break;
+    case"incstart":if(!INC.active){incStart();go("incident");return}break;
+    case"incend":if(INC.active)incEnd();break;
+    case"increset":INC.done=false;INC.snap=null;break;
     case"reset":S.cases.forEach(c=>c.manual=false);S.racks.forEach(r=>r.on=true);log("SIM: normal operation restored");break;
   }
   render(true);
@@ -629,6 +757,7 @@ document.addEventListener("change",e=>{
   else if(d.us){const[i,k]=d.us.split(":");S.users[+i][k]=t.value;log(`User ${S.users[+i].name}: ${k} → ${t.value}`);toast("Saved")}
   else if(d.net){S.net[d.net]=["dhcp","internet"].includes(d.net)?t.value==="1":num(t.value);log(`Network: ${d.net} changed`);toast("Saved (not applied: simulation)")}
   else if(d.sys){S.sys[d.sys]=num(t.value);toast("Saved")}
+  else if(d.inc){INC[d.inc]=t.value}
   else if(t.id==="histSel"){route.cid=+t.value}
   else if(t.id==="speed"){S.speed=+t.value;return}
   else return;
