@@ -157,8 +157,11 @@ const mkCase=(id,name,type,sp,rack)=>({
     A13:sp+(type==="Freezer"?6:5), A14:sp-(type==="Freezer"?6:4), A03:30, A12:90, Aprio:type==="Freezer"?"Critical":"Severe",
     F01:"Continuous", F04:50, o85:1, o41:100, o42:60, o30:2, o03:0, nb:type==="Freezer"?"None":"Night blinds"
   },
-  lastDef:0, hist:[]
+  lastDef:0, hist:[], forced:false, wasForced:false, over:0, spoiled:0
 });
+// food-safety rule (simplified): chilled product above 8 °C for 120 min in total, frozen above −12 °C for 60 min in total
+const FOOD={chilled:{lim:8,min:120},frozen:{lim:-12,min:60}};
+const food=c=>c.type==="Freezer"?FOOD.frozen:FOOD.chilled;
 const S={
   t: Date.UTC(2026,10,28,6,0,0), // simulated clock (ms)
   speed:10,
@@ -215,12 +218,13 @@ function isNight(){const dow=(new Date(S.t).getUTCDay()+6)%7;const [,o,c]=S.stor
 function effSp(c){return c.p.r00+(isNight()&&c.p.r12?c.p.r13:0)}
 
 function startDefrost(c,why){if(c.defrost||!c.on)return;c.defrost=true;c.defStart=S.t;c.out=false;c.fan=c.p.F01==="Continuous"&&c.p.d01!==2;log(`${c.name}: defrost started (${why})`,why==="manual"?undefined:"controller")}
-function stopDefrost(c,why){if(!c.defrost)return;c.defrost=false;c.drip=S.t+c.p.d06*60000;c.lastDef=S.t;log(`${c.name}: defrost ended (${why})`,why==="manual"?undefined:"controller")}
+function stopDefrost(c,why){if(!c.defrost)return;c.defrost=false;c.wasForced=c.forced;c.forced=false;c.drip=S.t+c.p.d06*60000;c.lastDef=S.t;log(`${c.name}: defrost ended (${why})`,why==="manual"?undefined:"controller")}
 
 function raise(c,kind,text){
   if(S.alarms.find(a=>a.cid===c.id&&a.kind===kind))return;
   S.alarms.unshift({id:Math.random().toString(36).slice(2,8),cid:c.id,kind,text,src:c.name,prio:c.p.Aprio,t:S.t,ack:false,active:true});
 }
+function raiseP(c,kind,text,prio){if(S.alarms.find(a=>a.cid===c.id&&a.kind===kind))return;S.alarms.unshift({id:Math.random().toString(36).slice(2,8),cid:c.id,kind,text,src:c.name,prio,t:S.t,ack:false,active:true})}
 function clearA(c,kind){
   const i=S.alarms.findIndex(a=>a.cid===c.id&&a.kind===kind&&a.active);
   if(i<0)return;const a=S.alarms[i];a.active=false;a.cleared=S.t;
@@ -249,7 +253,8 @@ function step(dtMin){
     const sp=effSp(c);
     if(!c.on){c.out=false;c.fan=false;c.defrost=false}
     else if(c.defrost){
-      if(c.p.d10===1&&c.t>=c.p.d02)stopDefrost(c,"stop temperature");
+      if(c.forced){/* bulk defrost: stop temperature and max duration are overridden */}
+      else if(c.p.d10===1&&c.t>=c.p.d02)stopDefrost(c,"stop temperature");
       else if((S.t-c.defStart)/60000>=c.p.d04)stopDefrost(c,"max time");
     } else if(!c.manual){
       if(c.t>sp+c.p.r01)c.out=true; else if(c.t<=sp)c.out=false;
@@ -258,7 +263,8 @@ function step(dtMin){
     }
     // thermal model
     let target=amb, k=0.012;
-    if(c.defrost)target=c.p.d01===2?amb+15:amb, k=c.p.d01===2?0.06:0.03;
+    if(c.defrost&&c.forced)target=50, k=0.015; // heaters stay on: product heads toward ~50 °C over several hours
+    else if(c.defrost)target=c.p.d01===2?amb+15:amb, k=c.p.d01===2?0.06:0.03;
     else if(c.out&&rack.on&&rack.comp>0){target=rack.to+2;k=0.05}
     const nightGain=c.manual?3:isNight()&&c.p.nb!=="None"?0.6:1;
     for(let i=0;i<Math.max(1,Math.round(dtMin));i++){
@@ -270,8 +276,12 @@ function step(dtMin){
     const hi=c.t>c.p.A13&&!suppressed, lo=c.t<c.p.A14&&c.on;
     if(hi){c.alarmSince.hi??=S.t;if((S.t-c.alarmSince.hi)/60000>=c.p.A03)raise(c,"hi",`High temperature (${c.t.toFixed(1)} °C > ${c.p.A13} °C)`)}else{c.alarmSince.hi=null;clearA(c,"hi")}
     if(lo){c.alarmSince.lo??=S.t;if((S.t-c.alarmSince.lo)/60000>=c.p.A03)raise(c,"lo",`Low temperature (${c.t.toFixed(1)} °C < ${c.p.A14} °C)`)}else{c.alarmSince.lo=null;clearA(c,"lo")}
-    if(c.defrost&&(S.t-c.defStart)/60000>=c.p.d04)raise(c,"def","Defrost stopped on max time");
+    if(c.defrost&&(S.t-c.defStart)/60000>=c.p.d04)raise(c,"def","Defrost running longer than max. duration (d04)");
     // safeguard: product far above its limit even though a defrost is running
+    // food safety: time above limit, ignoring normal short defrost peaks
+    const fr=food(c),recent=c.lastDef&&(S.t-c.lastDef)/60000<c.p.A12;
+    if(c.t>fr.lim&&!((c.defrost&&!c.forced)||(!c.defrost&&!c.wasForced&&recent)))c.over+=dtMin;
+    if(!c.spoiled&&c.over>=fr.min){c.spoiled=S.t;raiseP(c,"food",`Food safety: product above ${fr.lim} °C for over ${fr.min} min, stock must be discarded`,"Critical");log(`${c.name}: food-safety limit exceeded, stock spoiled`,"controller")}
     if(c.on&&c.defrost&&c.t>Math.max(c.p.A13+10,c.p.d02+5))raise(c,"defhi",`Product temperature high during defrost (${c.t.toFixed(1)} °C)`);else if(!c.defrost)clearA(c,"defhi");
   }
   if(S.t-lastSample>=5*60000){
@@ -283,7 +293,7 @@ function step(dtMin){
 (function warm(){S.t-=18*3.6e6;for(const c of S.cases){c.lastDef=S.t-Math.random()*6*3.6e6;c.t=c.p.r00+Math.random()*2}for(let i=0;i<18*60;i++)step(1);
   // seed one realistic event: door-left-open style warm-up in Deli
   S.cases[4].t+=6;S.alarms.length=0;S.cleared.push({id:"x1",src:"Freezer island 2",text:"High temperature (−15.8 °C > −16 °C)",prio:"Critical",t:S.t-5*3.6e6,cleared:S.t-4.6*3.6e6,ack:true,ackBy:"night-staff"});
-  S.audit.length=0;log("Session started (simulation)");})();
+  S.audit.length=0;S.cases.forEach(c=>{c.over=0;c.spoiled=0});log("Session started (simulation)");})();
 
 /* ---------------- UI ---------------- */
 const $=s=>document.querySelector(s);
@@ -301,6 +311,7 @@ function renderNav(){
   $("#nav").innerHTML=NAV.map(n=>n[0]==="sec"?`<div class="sec">${n[1]}</div>`:`<a data-go="${n[0]}" class="${(route.page===n[0]||(route.page==="case"&&n[0]==="equipment"))?"active":""}"><span>${n[1]}</span>${n[2]}</a>`).join("");
 }
 function status(c){
+  if(c.spoiled)return["crit","Spoiled"];
   if(!c.on)return["off","Off"];
   if(S.alarms.some(a=>a.cid===c.id&&a.active))return["crit","Alarm"];
   if(c.defrost)return["def","Defrost"];
@@ -319,6 +330,7 @@ dashboard(){
     <div class="card kpi"><div class="v" style="color:${act?"var(--crit)":"var(--ok)"}">${act}</div><div class="l">Active alarms (${unack} unacknowledged)</div></div>
     <div class="card kpi"><div class="v">${ok}/${S.cases.length}</div><div class="l">Cases within limits</div></div>
     <div class="card kpi"><div class="v" style="color:var(--defrost)">${def}</div><div class="l">Cases in defrost</div></div>
+    <div class="card kpi"><div class="v" style="color:${S.cases.some(c=>c.spoiled)?"var(--crit)":"var(--ok)"}">${S.cases.filter(c=>c.spoiled).length}</div><div class="l">Cases with spoiled stock</div></div>
     <div class="card kpi"><div class="v">${S.racks.reduce((a,r)=>a+r.comp,0)}/${S.racks.reduce((a,r)=>a+r.ncomp,0)}</div><div class="l">Compressors running</div></div>
   </div>
   <div class="card" style="margin-top:14px"><h2>Cases</h2><div class="tbl-wrap"><table><thead><tr><th>Name</th><th>Type</th><th>Temp</th><th>Setpoint</th><th>State</th><th>Status</th></tr></thead><tbody>${S.cases.map(caseRow).join("")}</tbody></table></div></div>
@@ -345,7 +357,8 @@ case(){
     <div class="card kpi"><div style="display:flex;gap:6px;flex-wrap:wrap">
       <button class="btn" data-act="toggle">${c.on?"Main switch: ON":"Main switch: OFF"}</button>
       <button class="btn" data-act="defrost">${c.defrost?"Stop defrost":"Start defrost"}</button></div>
-      <div class="l" style="margin-top:6px">Last defrost ${c.lastDef?hhmm(c.lastDef):"—"}</div></div>
+      <div class="l" style="margin-top:6px">Last defrost ${c.lastDef?hhmm(c.lastDef):"—"}${c.forced?' · <b style="color:var(--crit)">bulk defrost, no stop</b>':""}</div>
+      ${c.spoiled?`<div class="l" style="margin-top:6px;color:var(--crit)">Stock spoiled at ${hhmm(c.spoiled)} <button class="btn" data-act="restock" style="margin-left:6px">Stock replaced</button></div>`:""}</div>
   </div>
   <div class="card" style="margin-top:14px">
     <div class="tabs">${tabs.map(([k,n])=>`<button data-tab="${k}" class="${route.tab===k?"active":""}">${n}</button>`).join("")}</div>
@@ -391,7 +404,7 @@ master(){
   <div class="card"><h2>Defrost: all cases</h2>
     <p class="muted" style="margin-top:0">${S.cases.filter(c=>c.defrost).length} of ${S.cases.length} cases in defrost.</p>
     <div class="toolbar"><button class="btn" data-act="defall">Start defrost on all cases</button><button class="btn" data-act="stopdefall">Stop all defrosts</button></div>
-    <p class="note">A manual defrost runs until its stop condition (d10) or max duration (d04) is reached.</p></div>
+    <p class="note">Bulk defrost overrides each case's stop temperature (d10/d02) and max duration (d04): heaters stay on until you click <i>Stop all defrosts</i>. Product temperatures keep rising, and stock spoils once it exceeds the food-safety limit. Use the case screen for a normal, self-terminating defrost.</p></div>
   <div class="card"><h2>Coordinated functions</h2>
     <div class="row"><span class="code">—</span><span>Suction pressure optimization</span><select><option>Enabled</option><option>Disabled</option></select></div>
     <div class="row"><span class="code">—</span><span>Coordinated adaptive defrost</span><select><option>Disabled</option><option>Enabled</option></select></div>
@@ -458,7 +471,7 @@ utilities(){
   <div class="toolbar"><button class="btn primary" data-act="checkupd">Check for updates</button><button class="btn">Update from file…</button><button class="btn">Roll back</button></div>
   <p class="note">Keeping controller software current closes known flaws. End-of-life units with no updates should be replaced.</p></div>
   <div class="card"><h2>Database</h2><div class="toolbar"><button class="btn" data-act="export">Export configuration</button><button class="btn">Import configuration…</button></div>
-  <h2 style="margin-top:12px">Simulation</h2><div class="toolbar"><button class="btn" data-act="doorOpen">Simulate door left open (Dairy 1)</button><button class="btn" data-act="rackFail">Simulate Rack A failure</button><button class="btn" data-act="reset">Restore normal</button></div></div></div>`;
+</div></div>`;
 },
 help(){
   return `<h1>User manual</h1><div class="card manual">
@@ -477,16 +490,14 @@ help(){
   <li><b>History</b>: temperature trend for any case, with setpoint, alarm limits and defrost periods. Export as CSV.</li></ul>
   <h2>Control</h2>
   <ul><li><b>Schedules</b>: store opening hours (night setback and night blinds follow these), central defrost start times per rack group, and case lighting offsets.</li>
-  <li><b>Master control</b>: switch racks on or off and set the suction target.</li></ul>
+  <li><b>Master control</b>: switch racks on or off, set the suction target, and start or stop a defrost on all cases at once. The bulk defrost has no stop condition: it keeps heating until stopped and spoils the stock, as in the 2026 incidents.</li></ul>
   <h2>Configuration</h2>
   <ul><li><b>Alarm routing</b>: what each alarm level triggers (relay, e-mail, remote service) and when. The panel on the right warns if no Critical alarm reaches anyone at night.</li>
   <li><b>Users</b>: the simulated user list and password policy. Editing this list does not create new sign-in accounts.</li>
-  <li><b>Network</b>, <b>System</b>, <b>Utilities</b>: IP and web-server settings, general preferences, software version, configuration export, and the simulation scenarios.</li>
+  <li><b>Network</b>, <b>System</b>, <b>Utilities</b>: IP and web-server settings, general preferences, software version and configuration export.</li>
   <li><b>Audit trail</b>: every change and acknowledgment with time and user.</li></ul>
   <h2>Training: the 2026 incident by hand</h2>
-  <p>Chapter 7 of <code>docs/MANUAL.md</code> walks through the settings an intruder changed in the 2026 incidents, using the normal screens of this simulator, and the defences that would have stopped them.</p>
-  <h2>Try a scenario</h2>
-  <ol><li>Sign in as admin and set Sim speed to 60×.</li><li>Open Utilities and click <i>Simulate door left open (Dairy 1)</i>.</li><li>Watch Dairy 1 warm up on the Dashboard until a high-temperature alarm fires.</li><li>Acknowledge it on Alarms, then click <i>Restore normal</i>.</li><li>Log out, sign in as viewer and check that you can see the alarm history but not change anything.</li></ol>
+  <p>Chapter 7 of <code>docs/MANUAL.md</code> walks through the 2026 incidents on this simulator: exposing the web server, silencing the alarms and starting a defrost on all cases, then watching temperatures, alarms and spoiled stock, and the defences that would have stopped it.</p>
   <p class="note">The full manual is in <code>docs/MANUAL.md</code> in the repository.</p></div>`;
 },
 audit(){
@@ -612,13 +623,11 @@ document.addEventListener("click",e=>{
     case"histcsv":{const h=S.cases.find(x=>x.id===(route.cid||1));download("history.csv","time,temp_c,defrost,setpoint_c\n"+h.hist.map(p=>[dt(p[0]),p[1],p[2],p[3]].join(",")).join("\n"));break}
     case"addemail":S.emails.push("new-recipient@example.com");break;
     case"adduser":S.users.push({name:"new-user-"+(S.users.length+1),level:"Operator",lang:"English",expires:"2027-12-31",last:"never"});log("User added");break;
+    case"restock":c.spoiled=0;c.over=0;clearA(c,"food");log(`${c.name}: spoiled stock discarded and replaced`);break;
     case"checkupd":toast("Simulation: software is up to date");break;
     case"export":download("config-export.json",JSON.stringify({cases:S.cases.map(c=>({name:c.name,p:c.p})),storeHours:S.storeHours,defrost:S.defrostSched,routing:S.routing,net:S.net},null,2));break;
-    case"doorOpen":S.cases[0].manual=true;S.cases[0].out=false;S.cases[0].p.A03=Math.min(S.cases[0].p.A03,10);log("SIM: Dairy 1 door left open / valve stuck");toast("Dairy 1 will warm up. Watch the alarm list.");break;
-    case"rackFail":S.racks[0].on=false;log("SIM: Rack A failure");toast("Rack A stopped. MT cases will warm up.");break;
-    case"defall":S.cases.forEach(c=>startDefrost(c,"manual"));log("Manual defrost started on all cases");toast("Defrost started on all cases");break;
+    case"defall":S.cases.forEach(c=>{if(c.defrost)stopDefrost(c,"restart");startDefrost(c,"manual");c.forced=c.defrost});log("Defrost started on all cases (stop conditions overridden)");toast("Defrost started on all cases");break;
     case"stopdefall":S.cases.forEach(c=>stopDefrost(c,"manual"));log("All defrosts stopped");break;
-    case"reset":S.cases.forEach(c=>c.manual=false);S.racks.forEach(r=>r.on=true);log("SIM: normal operation restored");break;
   }
   render(true);
 });
