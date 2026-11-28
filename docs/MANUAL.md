@@ -62,7 +62,7 @@ Values outside their allowed range are rejected with a message. The setpoint mus
 - **Send test alarm** *(admin)*: raises a test entry. No notification leaves the browser.
 - **Export CSV** of cleared alarms *(both roles)*
 
-High- and low-temperature alarms fire after the alarm delay (A03) and are suppressed during defrost and for A12 minutes after it.
+High- and low-temperature alarms fire after the alarm delay (A03) and are suppressed during defrost and for A12 minutes after it. As a safeguard, **Product temperature high during defrost** fires when a case in defrost rises more than 10 K above its high limit (and above its defrost stop temperature + 5 K).
 
 ### History
 Temperature trend for any case, with the effective setpoint (dotted), the alarm limits (red dashed) and defrost periods (shaded). **Export CSV** works for both roles.
@@ -75,18 +75,93 @@ Temperature trend for any case, with the effective setpoint (dotted), the alarm 
 - **Case lighting**: minutes before opening and after closing.
 
 ### Master control
-Switch each rack on or off, set its suction target and the number of installed compressors. The coordinated functions are display-only.
+Switch each rack on or off, set its suction target and the number of installed compressors. **Defrost: all cases** starts or stops a manual defrost on every case at once. The coordinated functions are display-only.
 
 ## 6. Configuration *(admin to change, viewer to read)*
 
 - **Alarm routing**: for each alarm level, the relay output, e-mail, remote service, delay and active period. The panel on the right warns when no Critical alarm reaches anyone at night.
-- **Users**: the simulated user list and password policy.
+- **Users**: the simulated user list and password policy (including multi-factor and new-address alerts, display only).
 - **Network**: IP settings, HTTPS port, HTTP handling, internet-facing access (turning it on shows a warning) and field buses. Changes are stored but not applied.
 - **System**: store name, home screen, auto log-off, session control, units, time zone and history sample rate.
 - **Utilities**: software version, configuration export (JSON), and the simulation scenarios.
 - **Audit trail**: every event with time and user.
 
-## 7. Scenarios to try
+## 7. Training: reproducing the 2026 incident by hand
+
+This chapter is for awareness training. It walks through the **effect** of the 2026 European cold chain incidents on the simulated CoolStore plant, using only the ordinary screens of this simulator. It does not describe how anyone gained access to real equipment, and nothing you do here leaves the browser tab.
+
+**What was reported:** controllers with their web interface reachable from the internet were accessed with an admin login. Settings were changed so that cases defrosted (or stopped cooling) overnight, and in the first wave the alarms were silenced, so nobody was told until staff arrived in the morning.
+
+Reload the page at any time to start again with the factory settings.
+
+### 7.1 Prepare
+1. Sign in as **admin**.
+2. Set **Sim speed** to **300×** in the header (one real minute is five simulated hours). Use 60× if you want to watch more slowly.
+3. Open **Dashboard** and note that all cases are within limits.
+
+### 7.2 Step 1: the exposure
+**Network → Web server & remote access → Internet-facing access → On.**
+The screen shows a warning. In the incidents this was the way in: an intruder who reaches the web interface and has an admin login can do everything an administrator can.
+
+### 7.3 Step 2: silence the alarms (October variant)
+1. **Alarm routing**: for every level, set *Relay output* to **None** and untick **E-mail** and **Remote service**. The panel on the right turns red: *No night route for Critical alarms*.
+2. For each case (**Equipment** → case → **Alarms** tab):
+   - **A13** High temperature alarm limit → **50**
+   - **Alarm level** → **Log only**
+
+Skip this step to see the November variant, where alarms were still working (see 7.7).
+
+### 7.4 Step 3a: force the cases into defrost
+1. For each case (**Equipment** → case → **Defrost** tab):
+   - **d01** Defrost method → **Hot gas** (heats fastest)
+   - **d10** Stop defrost on → **Time only** (ignores the stop temperature)
+   - **d04** Max. defrost duration → **180** min
+2. **Master control → Defrost: all cases → Start defrost on all cases.**
+3. When the defrosts end after 180 minutes, click **Start defrost on all cases** again.
+
+Tip: to keep it quick, change only two or three cases, for example *Dairy 1*, *Freezer island 1* and *Cold room MT*, and compare them with the untouched ones.
+
+### 7.5 Step 3b (alternative): stop cooling with the setpoint
+For each case (**Thermostat** tab):
+- **r02** Max. setpoint limit → **50**
+- **r00** Cutout temperature (setpoint) → **20**
+
+The setpoint must be changed after the limit, because r00 is checked against r02.
+
+### 7.6 Observe
+- **Dashboard**: product temperatures climb. With hot-gas defrost, chilled cases pass 8 °C within minutes and approach the mid-30s °C after about an hour of simulated time.
+- **History** (or a case's **Trend** tab): the curve against the setpoint and alarm limits, with defrost periods shaded.
+- **Alarms**: with step 2 done, the list stays empty or shows only *Log only* entries. Nobody would have been called.
+- **Audit trail**: every change you made is listed under `admin`. An intruder using the admin account would look exactly the same. Automatic defrost start and end events appear under `controller`.
+
+Judge the food with this simplified training rule:
+
+| Product | Treat as spoiled when |
+| --- | --- |
+| Chilled | 120 min in total above 8 °C |
+| Frozen | 60 min in total above −12 °C |
+
+With alarms silenced and defrost forced for six simulated hours, every case is spoiled. These are training rules, not legal food-safety limits.
+
+### 7.7 The same attack with alarms left on
+Reload the page, sign in again and repeat 7.2 and 7.4 but **skip 7.3**. Within a few simulated minutes the alarm **Product temperature high during defrost** fires for each forced case, and the alarm pill in the header turns red. With the default routing, Critical and Severe alarms go to relay, e-mail and remote service at any time of day. In the real November incidents, this is the situation in which staff were alerted and could intervene. Stop the defrosts (**Master control → Stop all defrosts**) and put the settings back to see how quickly the plant recovers.
+
+### 7.8 What would have stopped it
+| Defence | Where in this UI |
+| --- | --- |
+| Keep the web server off the internet; use LAN or VPN only | **Network → Internet-facing access → Off** |
+| No default or shared admin passwords; individual accounts | **Users** (one account per person) and **Password policy** |
+| Multi-factor sign-in for remote access | **Users → Password policy → Multi-factor sign-in** *(display only)* |
+| Alert on sign-in from a new address | **Users → Password policy → Alert on sign-in from a new address** *(display only)* |
+| Alarms that reach a person at night | **Alarm routing**: the right-hand panel must be green |
+| Watch for unexpected changes | **Audit trail**: bulk changes to alarm limits, defrost and setpoints outside store hours |
+| Patch, and replace end-of-life controllers | **Utilities → Software** |
+| Least privilege | Give staff who only need to look the **View only** role |
+
+### 7.9 Restore
+Reload the page, or reverse each change: internet access off, alarm routing back on, A13 and alarm level back, defrost method Electric, stop on Temperature, max duration 30–40 min, setpoints back, then **Stop all defrosts**.
+
+## 8. Scenarios to try
 
 1. Sign in as **admin** and set *Sim speed* to 60×.
 2. Open **Utilities** and click **Simulate door left open (Dairy 1)**.
@@ -95,7 +170,7 @@ Switch each rack on or off, set its suction target and the number of installed c
 5. Try **Simulate Rack A failure** and see all medium-temperature cases warm up.
 6. **Log out**, sign in as **viewer**, and check that you can see everything, including the alarm history and audit trail, but cannot change anything.
 
-## 8. Limitations
+## 9. Limitations
 
 - All data is generated in the browser and lost on reload.
 - Only the cases and racks are modeled, in simplified form. HVAC, lighting control and third-party devices are not simulated.

@@ -206,7 +206,7 @@ let lastSample=0;
 const ACCOUNTS={admin:{pass:"coolstore-admin",role:"admin",label:"Administrator"},viewer:{pass:"coolstore-view",role:"viewer",label:"View only"}};
 let session=null; // {user, role, label}
 const canEdit=()=>session&&session.role==="admin";
-function log(msg){S.audit.unshift({t:S.t,user:session?session.user:"system",msg});if(S.audit.length>200)S.audit.pop()}
+function log(msg,user){S.audit.unshift({t:S.t,user:user||(session?session.user:"system"),msg});if(S.audit.length>200)S.audit.pop()}
 function hhmm(ms){const d=new Date(ms);return String(d.getUTCHours()).padStart(2,"0")+":"+String(d.getUTCMinutes()).padStart(2,"0")}
 function dt(ms){const d=new Date(ms);return d.toISOString().slice(0,10)+" "+hhmm(ms)}
 function minOfDay(ms){const d=new Date(ms);return d.getUTCHours()*60+d.getUTCMinutes()}
@@ -214,8 +214,8 @@ function toMin(s){const[a,b]=s.split(":").map(Number);return a*60+b}
 function isNight(){const dow=(new Date(S.t).getUTCDay()+6)%7;const [,o,c]=S.storeHours[dow];const m=minOfDay(S.t);if(o==="00:00"&&c==="00:00")return true;return m<toMin(o)||m>=toMin(c)}
 function effSp(c){return c.p.r00+(isNight()&&c.p.r12?c.p.r13:0)}
 
-function startDefrost(c,why){if(c.defrost||!c.on)return;c.defrost=true;c.defStart=S.t;c.out=false;c.fan=c.p.F01==="Continuous"&&c.p.d01!==2;log(`${c.name}: defrost started (${why})`)}
-function stopDefrost(c,why){if(!c.defrost)return;c.defrost=false;c.drip=S.t+c.p.d06*60000;c.lastDef=S.t;log(`${c.name}: defrost ended (${why})`)}
+function startDefrost(c,why){if(c.defrost||!c.on)return;c.defrost=true;c.defStart=S.t;c.out=false;c.fan=c.p.F01==="Continuous"&&c.p.d01!==2;log(`${c.name}: defrost started (${why})`,why==="manual"?undefined:"controller")}
+function stopDefrost(c,why){if(!c.defrost)return;c.defrost=false;c.drip=S.t+c.p.d06*60000;c.lastDef=S.t;log(`${c.name}: defrost ended (${why})`,why==="manual"?undefined:"controller")}
 
 function raise(c,kind,text){
   if(S.alarms.find(a=>a.cid===c.id&&a.kind===kind))return;
@@ -271,6 +271,8 @@ function step(dtMin){
     if(hi){c.alarmSince.hi??=S.t;if((S.t-c.alarmSince.hi)/60000>=c.p.A03)raise(c,"hi",`High temperature (${c.t.toFixed(1)} °C > ${c.p.A13} °C)`)}else{c.alarmSince.hi=null;clearA(c,"hi")}
     if(lo){c.alarmSince.lo??=S.t;if((S.t-c.alarmSince.lo)/60000>=c.p.A03)raise(c,"lo",`Low temperature (${c.t.toFixed(1)} °C < ${c.p.A14} °C)`)}else{c.alarmSince.lo=null;clearA(c,"lo")}
     if(c.defrost&&(S.t-c.defStart)/60000>=c.p.d04)raise(c,"def","Defrost stopped on max time");
+    // safeguard: product far above its limit even though a defrost is running
+    if(c.on&&c.defrost&&c.t>Math.max(c.p.A13+10,c.p.d02+5))raise(c,"defhi",`Product temperature high during defrost (${c.t.toFixed(1)} °C)`);else if(!c.defrost)clearA(c,"defhi");
   }
   if(S.t-lastSample>=5*60000){
     lastSample=S.t;
@@ -386,6 +388,10 @@ master(){
     <div class="row"><span class="code">to</span><span>Suction pressure target (°C sat.)</span><input type="number" step="0.5" data-rack="${i}:pc" value="${r.pc}"></div>
     <div class="row"><span class="code">—</span><span>Compressors installed</span><input type="number" min="1" max="6" data-rack="${i}:ncomp" value="${r.ncomp}"></div>
     <p class="note">Simplified: compressor count follows the number of cases calling for cooling.</p></div>`).join("")}
+  <div class="card"><h2>Defrost: all cases</h2>
+    <p class="muted" style="margin-top:0">${S.cases.filter(c=>c.defrost).length} of ${S.cases.length} cases in defrost.</p>
+    <div class="toolbar"><button class="btn" data-act="defall">Start defrost on all cases</button><button class="btn" data-act="stopdefall">Stop all defrosts</button></div>
+    <p class="note">A manual defrost runs until its stop condition (d10) or max duration (d04) is reached.</p></div>
   <div class="card"><h2>Coordinated functions</h2>
     <div class="row"><span class="code">—</span><span>Suction pressure optimization</span><select><option>Enabled</option><option>Disabled</option></select></div>
     <div class="row"><span class="code">—</span><span>Coordinated adaptive defrost</span><select><option>Disabled</option><option>Enabled</option></select></div>
@@ -417,6 +423,8 @@ users(){
   <div class="row"><span class="code">—</span><span>Require upper, lower, digit, symbol</span><select><option>Yes</option><option>No</option></select></div>
   <div class="row"><span class="code">—</span><span>Password expiry (days)</span><input type="number" value="180"></div>
   <div class="row"><span class="code">—</span><span>Lock account after failed attempts</span><input type="number" value="5"></div>
+  <div class="row"><span class="code">—</span><span>Multi-factor sign-in for remote access</span><select><option>Off</option><option>Required</option></select></div>
+  <div class="row"><span class="code">—</span><span>Alert on sign-in from a new address</span><select><option>Off</option><option>E-mail administrators</option></select></div>
   <p class="note">The two demo accounts in this simulation have fixed passwords that are printed on the sign-in page, and the check runs in your browser. That is fine for a demo and unacceptable for a real controller, which should never ship with a shared or predictable default password.</p></div>`;
 },
 network(){
@@ -475,6 +483,8 @@ help(){
   <li><b>Users</b>: the simulated user list and password policy. Editing this list does not create new sign-in accounts.</li>
   <li><b>Network</b>, <b>System</b>, <b>Utilities</b>: IP and web-server settings, general preferences, software version, configuration export, and the simulation scenarios.</li>
   <li><b>Audit trail</b>: every change and acknowledgment with time and user.</li></ul>
+  <h2>Training: the 2026 incident by hand</h2>
+  <p>Chapter 7 of <code>docs/MANUAL.md</code> walks through the settings an intruder changed in the 2026 incidents, using the normal screens of this simulator, and the defences that would have stopped them.</p>
   <h2>Try a scenario</h2>
   <ol><li>Sign in as admin and set Sim speed to 60×.</li><li>Open Utilities and click <i>Simulate door left open (Dairy 1)</i>.</li><li>Watch Dairy 1 warm up on the Dashboard until a high-temperature alarm fires.</li><li>Acknowledge it on Alarms, then click <i>Restore normal</i>.</li><li>Log out, sign in as viewer and check that you can see the alarm history but not change anything.</li></ol>
   <p class="note">The full manual is in <code>docs/MANUAL.md</code> in the repository.</p></div>`;
@@ -606,6 +616,8 @@ document.addEventListener("click",e=>{
     case"export":download("config-export.json",JSON.stringify({cases:S.cases.map(c=>({name:c.name,p:c.p})),storeHours:S.storeHours,defrost:S.defrostSched,routing:S.routing,net:S.net},null,2));break;
     case"doorOpen":S.cases[0].manual=true;S.cases[0].out=false;S.cases[0].p.A03=Math.min(S.cases[0].p.A03,10);log("SIM: Dairy 1 door left open / valve stuck");toast("Dairy 1 will warm up. Watch the alarm list.");break;
     case"rackFail":S.racks[0].on=false;log("SIM: Rack A failure");toast("Rack A stopped. MT cases will warm up.");break;
+    case"defall":S.cases.forEach(c=>startDefrost(c,"manual"));log("Manual defrost started on all cases");toast("Defrost started on all cases");break;
+    case"stopdefall":S.cases.forEach(c=>stopDefrost(c,"manual"));log("All defrosts stopped");break;
     case"reset":S.cases.forEach(c=>c.manual=false);S.racks.forEach(r=>r.on=true);log("SIM: normal operation restored");break;
   }
   render(true);
