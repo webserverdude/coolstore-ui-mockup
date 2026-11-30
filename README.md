@@ -8,7 +8,9 @@ The product shown, **CoolStore System Manager**, is fictional. All plant data is
 
 | Path | Description |
 | --- | --- |
-| `coolstore-sim/index.html` | Single-file simulator: HTML, CSS and vanilla JavaScript, no build step, no dependencies, no backend. |
+| `coolstore-sim/index.html` | Simulator page: markup only, no build step, no dependencies, no backend. |
+| `coolstore-sim/styles.css` | Styles for the simulator page. |
+| `coolstore-sim/app.js` | Vanilla JavaScript for the simulated plant and the UI. |
 | `docs/MANUAL.md` | User manual: sign-in and roles, every screen, and a training chapter that reproduces the 2026 incident. Also built into the app under Help. |
 | `docs/PROJECT_CONTEXT.md` | Background, design decisions and constraints, and the public sources the feature set was researched from. |
 
